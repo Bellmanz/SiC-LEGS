@@ -133,6 +133,10 @@ int main(void)
   turn_off_10v();
   turn_off_vbat();
 
+  // MX_GPIO_Init leaves NRE low = RS-485 receiver enabled. Disable it so LEGS
+  // start-up bytes cannot reach USART1 before the first transaction.
+  RS485(RS_MODE_DEACTIVATE);
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
