@@ -142,12 +142,42 @@ int piezo_get_data_length(void)
  * checksum is checked and the data is formated in 8bit integers
  */
 
-unsigned char piezo_read_data_records(void)
+/**
+ * @brief Drops anything left in the USART1 receiver and clears error flags.
+ *
+ * On STM32L0 an overrun (ORE) is only cleared through ICR, and the HAL polling
+ * receive never does that, so a single overrun (e.g. LEGS start-up bytes) would
+ * block reception until reset. Call with the RS-485 receiver disabled.
+ */
+static void piezo_flush_rx(void)
+{
+  __HAL_UART_CLEAR_FLAG(&huart1, UART_CLEAR_OREF | UART_CLEAR_FEF | UART_CLEAR_NEF | UART_CLEAR_PEF);
+  __HAL_UART_SEND_REQ(&huart1, UART_RXDATA_FLUSH_REQUEST);
+}
+
+/**
+ * @brief Finds the ':' of the "XU6:" reply header in the received bytes.
+ * @return index of ':' or -1 if not found
+ */
+static int piezo_find_header(const uint8_t *buf, int len)
+{
+  for (int k = 0; k < len; k++)
+  {
+    if (buf[k] == ':')
+      return k;
+  }
+  return -1;
+}
+
+int piezo_read_data_records(void)
 {
   bool isThereMoreData = true;
   int record_counter = 0;
   uint16_t dataOffset = 0;
   int a=0;
+
+  // Clear values left from a previous readout so nothing stale is ever used.
+  Flush_Buffer(piezoBufferRxInt, sizeof(piezoBufferRxInt) / sizeof(piezoBufferRxInt[0]));
 
   //read data records until a empty record is read.
   while(isThereMoreData)
@@ -165,6 +195,8 @@ unsigned char piezo_read_data_records(void)
       sprintf((char *)xu6_buffer, "XU6,%d\r", record_counter);
       //printf("%d", xu6_buffer);
       int i=0;
+      Flush_Buffer8(piezoData, sizeof(piezoData));
+      piezo_flush_rx(); // receiver is disabled here, so the reply cannot be lost
       RS485(RS_MODE_TRANSMIT); // Set transceiver to transmit
       HAL_Delay(10);
       HAL_UART_Transmit(&huart1, (uint8_t *)xu6_buffer, 6, 100);
@@ -187,14 +219,24 @@ unsigned char piezo_read_data_records(void)
       HAL_Delay(1000);
       RS485(RS_MODE_DEACTIVATE); // Turn off communication
 
+      // Locate the reply relative to the "XU6:" header instead of assuming it
+      // starts at index 0 (stray leading bytes used to shift every field).
+      int hdr = piezo_find_header(piezoData, i);
+      if (hdr < 0)
+      {
+        // nothing usable received, treat as a failed attempt and retry
+        isThereMoreData = false;
+        continue;
+      }
+
       //check if record was empty, or we have received too much data
-      if(record_was_empty((char *)&piezoData[6]) || dataOffset + 9 >= sizeof(piezoBufferRxInt))
+      if(record_was_empty((char *)&piezoData[hdr + 3]) || dataOffset + 9 >= sizeof(piezoBufferRxInt) / sizeof(piezoBufferRxInt[0]))
       {
         isThereMoreData = false;
         break; // break the attempt loop
       }
-      //convert to integers, skip (xu6:) therefore 4
-      ascii_to_int((char *)&piezoData[4], (int *)&piezoBufferRxInt[dataOffset]);
+      //convert to integers, skip the header (xu6:)
+      ascii_to_int((char *)&piezoData[hdr + 1], (int *)&piezoBufferRxInt[dataOffset]);
 
       //calulate checksum
       if(piezo_checksum((int *)&piezoBufferRxInt[dataOffset]))
@@ -251,9 +293,13 @@ bool record_was_empty(char * bufferIn)
  */
 bool piezo_checksum(int *piezoBufferRx)
 {
+    // A record is 9 ints [0..8]; [8] is the XOR of [1..7].
+    // The old loop XORed [1..9] and compared with [10], i.e. it read two
+    // values of the NEXT record slot, which broke every readout after a
+    // multi-record readout until power cycle.
     piezoBufferRx++;
     int a=0;
-    for(int x=0; x<9; x++)
+    for(int x=0; x<7; x++)
     {
         a = a ^ *piezoBufferRx;
 

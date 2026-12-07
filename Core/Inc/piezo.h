@@ -2,7 +2,7 @@
 #include <stdint.h>
 //function prototypes
 //void piezo_recive_data(uint8_t *transmitt, uint8_t *recive);
-unsigned char piezo_read_data_records(void);
+int piezo_read_data_records(void);
 void piezo_stop_exp(void);
 void piezo_start_exp(void);
 bool piezo_checksum(int *piezoBufferRx);
